@@ -2689,8 +2689,10 @@ await test("power: charger and low-battery moments without jitter or repeats") {
     expect(!source.contains("pmset -a") && !source.contains("AuthorizationExecuteWithPrivileges") && !source.contains("sudo"), "never switches Low Power Mode itself")
 }
 
-await test("layout: shorter island, same widget cards and notch geometry") {
-    expect(IslandViewModel.expandedWidth == 552, "expanded island uses the narrower layout")
+await test("layout 0.1.6: v0.1.4 island proportions, same widget cards and notch geometry") {
+    expect(IslandViewModel.expandedWidth == 560 && IslandViewModel.expandedWidth < 580, "same 560 pt width as v0.1.4")
+    expect(IslandViewModel.compactSideWidth == 64, "compact indicator sides match v0.1.4")
+    expect(IslandViewModel.widgetsHorizontalPadding == 13, "widget page insets match v0.1.4")
     // 0.1.0: floor((580 − 2·20 − 3·10) / 4) = 127 for four cards; one to three cards were height-limited.
     for count in 1...4 {
         let old = floor(min(138, (580 - 40 - 10 * CGFloat(count - 1)) / CGFloat(count)))
@@ -2705,9 +2707,9 @@ await test("layout: shorter island, same widget cards and notch geometry") {
     let model = IslandViewModel(geometry: NotchGeometry(screenFrame: NSRect(x: 0, y: 0, width: 1512, height: 982), hasNotch: true, notchRect: notch),
                                 timer: CountdownTimer(defaults: defaults), music: MusicController(defaults: defaults), stopwatch: Stopwatch(defaults: defaults))
     expect(model.neckWidth(for: .idle, hovering: false) == 185 && model.neckWidth(for: .expanded, hovering: false) == 185, "notch geometry unchanged")
-    expect(model.windowSize.width == 552 + 2 * IslandViewModel.windowPadding, "window follows the new width")
+    expect(model.windowSize.width == 560 + 2 * IslandViewModel.windowPadding, "window follows the v0.1.4 width")
     model.setExpanded(true)
-    expect(model.shapeContains(NSPoint(x: 754 - 270, y: 950 - 100)) && !model.shapeContains(NSPoint(x: 754 - 280, y: 950 - 100)), "expanded body is 552 wide")
+    expect(model.shapeContains(NSPoint(x: 754 - 270, y: 950 - 100)) && !model.shapeContains(NSPoint(x: 754 - 290, y: 950 - 100)), "expanded body is 560 wide")
 }
 
 await test("DMG 0.1.1: no dark header or title, icons and arrow kept, README hint, layout constants agree") {
@@ -2730,8 +2732,8 @@ await test("packaging & publishing: purpose strings, .gitignore, secret scan nev
     // private 0.3.x builds, so the build number must keep increasing (0.3.2 was 5)
     // and nothing may key migrations on the marketing version.
     let info = try PropertyListSerialization.propertyList(from: Data(contentsOf: URL(fileURLWithPath: "Resources/Info.plist")), format: nil) as? [String: Any]
-    expect(info?["CFBundleShortVersionString"] as? String == "0.1.5", "version 0.1.5 includes the Chrome media fix")
-    expect(Int(info?["CFBundleVersion"] as? String ?? "") ?? 0 > 10, "build number stays above v0.1.4 (10)")
+    expect(info?["CFBundleShortVersionString"] as? String == "0.1.6", "version 0.1.6 restores the v0.1.4 layout with the Chrome media fix")
+    expect(Int(info?["CFBundleVersion"] as? String ?? "") ?? 0 > 11, "build number stays above v0.1.5 (11)")
     expect(info?["CFBundleIdentifier"] as? String == "local.notchisland.app", "bundle ID unchanged, so existing settings and Keychain items are kept")
     let providers = try String(contentsOfFile: "Sources/NotchIsland/Providers.swift", encoding: .utf8)
     expect(providers.contains("\"NotchIsland/0.1 (macOS)\""), "User-Agent uses the release series")
@@ -4063,7 +4065,7 @@ await test("pomodoro: compact pieces fit beside the notch in every language") {
     let clock = Mono()
     let (p, _, sub) = makePomodoro(clock: clock)
     _ = sub
-    let room = IslandViewModel.compactSideWidth - IslandViewModel.compactIndicatorInset
+    let room = IslandViewModel.compactSideWidth - 10 // side padding
     @MainActor func width<V: View>(_ view: V) -> CGFloat {
         let renderer = ImageRenderer(content: view.fixedSize().environment(\.colorScheme, .dark))
         return renderer.nsImage?.size.width ?? .infinity

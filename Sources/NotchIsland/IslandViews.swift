@@ -206,11 +206,11 @@ struct CompactContent: View {
         HStack(spacing: 0) {
             slot(layout.leading, leading: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.leading, IslandViewModel.compactIndicatorInset)
+                .padding(.leading, 10)
             Color.clear.frame(width: notch.width)
             slot(layout.trailing, leading: false)
                 .frame(maxWidth: .infinity, alignment: .trailing)
-                .padding(.trailing, IslandViewModel.compactIndicatorInset)
+                .padding(.trailing, 10)
         }
         .frame(height: notch.height)
         .contentShape(Rectangle())
