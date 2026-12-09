@@ -32,7 +32,7 @@ The app is ad-hoc signed and **not notarized by Apple**. Only if you trust the d
 
 ## Using Notch Island
 
-- **Music:** play media from a supported source and expand the island to view and control it. Configure Apple Music, Spotify, and optional YouTube / YouTube Music integration in settings. Browser integration may need Automation permission and browser configuration.
+- **Music:** play media from a supported source and expand the island to view and control it. Configure Apple Music, Spotify, and optional YouTube / YouTube Music integration in settings. Starting with v0.1.5, Notch Island checks each running Chrome instance. If playback does not appear, see the tab counts and permission status under **Settings › Media**.
 - **Widgets:** select, reorder, or disable widgets in settings; up to four can be shown at once. Weather can use your current location, and stocks can be searched by company or ticker.
 - **Pomodoro:** turn it on in **Settings › Widgets**. Focus 25 minutes, short break 5 minutes; after every 4 completed focus sessions the break is a long one (15–30 minutes, default 20, adjustable in Settings or on the Live Activities page). Only a focus that runs its full time counts; pausing, resetting and skipping a break never do. A break starts by itself after a completed focus; the next focus waits for you. Time keeps running while the Mac sleeps and isn't affected by changing the clock. It runs independently of the countdown timer, posts no system notifications, and marks each change with a sound and a short message in the notch.
 - **Clipboard:** choose whether to keep history and for how long. Select an item to copy it; automatic paste can be attempted after granting permission to send keystrokes.

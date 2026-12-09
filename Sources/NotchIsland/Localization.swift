@@ -83,7 +83,7 @@ enum L10nKey: CaseIterable {
     case rangeToday, allowAutomation, moreEvents, rangeDays, chromeJSHelp, safariJSHelp, showAllDay
     case browserJSHint, browserAutomationHint, setUp, weatherUseLocation, chooseCityInstead, browserNeedsAutomation, controlFailed
     case ytmAppNotVisible, ytmAppNotVisibleShort, diagChecked, diagTabs, diagUnreadable, diagAppRunning, diagShowing, diagNothing
-    case diagTime, timeFromPlayerBar, timeFromElement, timeAd, timeNone
+    case diagScanError, diagTime, timeFromPlayerBar, timeFromElement, timeAd, timeNone
     case timeFromPlayerAPI, widgetLimitTitle, widgetLimitMessage, ok, listSeparator, timerMinutes, timerLess, timerMore
     case systemNowPlaying, systemNPOff, systemNPWorks, systemNPRestricted, systemNPNoData
     case mediaKeysToggle, mediaKeysGranted, mediaKeysNeedAccess, mediaKeysNote, previousTrack, playPause, nextTrack, skipUnavailable
@@ -400,6 +400,7 @@ final class LanguageSettings: ObservableObject {
         .setUp: ("Set Up…", "設定…", "设置…"),
         .ytmAppNotVisible: ("The YouTube Music app (PWA) is open, but Chrome reported no music.youtube.com tab to Apple Events, so its playback can't be read. Play it in a regular Chrome tab to show it here.", "YouTube Music App（PWA）已開啟，但 Chrome 沒有透過 Apple 事件回報任何 music.youtube.com 分頁，因此無法讀取它的播放狀態。請改在一般 Chrome 分頁播放才能顯示。", "YouTube Music App（PWA）已打开，但 Chrome 没有通过 Apple 事件报告任何 music.youtube.com 标签页，因此无法读取它的播放状态。请改在普通 Chrome 标签页播放才能显示。"),
         .ytmAppNotVisibleShort: ("YouTube Music app not readable — may not be what you hear", "無法讀取 YouTube Music App，這可能不是你正在聽的內容", "无法读取 YouTube Music App，这可能不是你正在听的内容"),
+        .diagScanError: ("Browser scan incomplete (error %@)", "瀏覽器掃描未完成（錯誤 %@）", "浏览器扫描未完成（错误 %@）"),
         .diagChecked: ("Checked %@", "%@ 檢查", "%@ 检查"),
         .diagTabs: ("%@: %@ tab(s), %@ playing", "%@：%@ 個分頁，%@ 個播放中", "%@：%@ 个标签页，%@ 个播放中"),
         .diagUnreadable: ("%@ unreadable", "%@ 個無法讀取", "%@ 个无法读取"),

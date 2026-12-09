@@ -94,13 +94,13 @@ final class IslandViewModel: ObservableObject {
     var onUseCurrentLocation: (() -> Void)?
     private var cancellables: Set<AnyCancellable> = []
 
-    static let compactSideWidth: CGFloat = 64
-    /// 0.1.1: 20 pt shorter than 0.1.0 (580). The widget page's padding and
-    /// card spacing shrink by the same amount, so four cards keep their
-    /// 127 pt size (see `widgetCardSide`).
-    static let expandedWidth: CGFloat = 560
+    static let compactSideWidth: CGFloat = 60
+    static let compactIndicatorInset: CGFloat = 6
+    /// Keep four 127-point cards at the narrower width by reducing the
+    /// widget page's outer insets (see `widgetCardSide`).
+    static let expandedWidth: CGFloat = 552
     /// Horizontal padding of the widget page and spacing between its cards.
-    static let widgetsHorizontalPadding: CGFloat = 13
+    static let widgetsHorizontalPadding: CGFloat = 9
     static let widgetCardSpacing: CGFloat = 8
     static let bannerWidth: CGFloat = 360
     static let bannerHeight: CGFloat = 58

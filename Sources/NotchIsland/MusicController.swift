@@ -354,17 +354,19 @@ final class MusicController: ObservableObject {
         seekFailed = false
         let target = min(max(seconds, 0), duration)
         let tab = browserTab
-        let script: String
-        if let (browser, ref, site) = tab {
-            guard let js = BrowserMedia.seekJS(seconds: target, duration: duration, videoID: browserVideoID, title: track.title),
-                  let command = BrowserMedia.controlScript(for: browser, ref: ref, js: js, readBack: true, site: site)
+        let nativeScript: String?
+        let browserCommand: String?
+        if tab != nil {
+            guard let js = BrowserMedia.seekJS(seconds: target, duration: duration, videoID: browserVideoID, title: track.title)
             else { return }
-            script = command
+            nativeScript = nil
+            browserCommand = js
         } else {
             let title = BrowserMedia.appleScriptString(track.title)
             let artist = BrowserMedia.appleScriptString(track.artist)
             let album = BrowserMedia.appleScriptString(track.album)
-            script = """
+            browserCommand = nil
+            nativeScript = """
             tell application id "\(source.bundleID)"
                 with timeout of \(BrowserMedia.controlTimeout) seconds
                     if player state is stopped then return "none"
@@ -378,9 +380,14 @@ final class MusicController: ObservableObject {
             """
         }
         scriptQueue.async { [weak self] in
-            let permitted = tab.map { BrowserMedia.automationPermission(for: $0.0, askIfNeeded: false) == .granted }
-                ?? Self.isRunning(source)
-            let output = permitted ? (try? Self.run(script).get().stringValue) ?? nil : nil
+            let output: String?
+            if let (browser, ref, site) = tab, let browserCommand {
+                output = Self.runBrowser(browser, ref: ref, site: site, command: browserCommand)
+            } else if let nativeScript, Self.isRunning(source) {
+                output = (try? Self.run(nativeScript).get())?.stringValue
+            } else {
+                output = nil
+            }
             let result = BrowserMedia.parseControlResult(output ?? "")
             let sampledAt = Date()
             let tabState = tab.flatMap { browser, ref, site in
@@ -470,10 +477,8 @@ final class MusicController: ObservableObject {
                 }
             }
         case .browserScript:
-            guard let (browser, ref, site) = browserTab,
-                  let script = BrowserMedia.controlScript(for: browser, ref: ref, js: BrowserMedia.controlJS(intent, site: site),
-                                                          readBack: true, site: site)
-            else { return }
+            guard let (browser, ref, site) = browserTab else { return }
+            let js = BrowserMedia.controlJS(intent, site: site)
             let pwaTitle = useControlCenter && browser == .chrome && site == .youtubeMusic && kind != .playPause ? track?.title : nil
             let latest = latestCommand
             scriptQueue.async { [weak self] in
@@ -481,9 +486,7 @@ final class MusicController: ObservableObject {
                     DispatchQueue.main.async { MainActor.assumeIsolated { _ = self?.tracker.delivered(command.id, success: true, now: Date()) } }
                     return
                 }
-                let output: String?
-                if BrowserMedia.automationPermission(for: browser, askIfNeeded: false) == .granted,
-                   case .success(let descriptor) = Self.run(script) { output = descriptor.stringValue } else { output = nil }
+                let output = Self.runBrowser(browser, ref: ref, site: site, command: js)
                 let sampled = Date()
                 let parsed = output.map(BrowserMedia.parseControlResult)
                 // A fallback is safe only if the script found the tab in an
@@ -602,16 +605,21 @@ final class MusicController: ObservableObject {
         }
     }
 
+    private nonisolated static func runBrowser(_ browser: BrowserMedia.Browser, ref: String,
+                                                site: BrowserMedia.Site, command: String? = nil) -> String? {
+        if browser == .chrome { return ChromeMediaEvents.run(ref: ref, site: site, command: command) }
+        guard BrowserMedia.automationPermission(for: browser, askIfNeeded: false) == .granted else { return nil }
+        let script = command.flatMap { BrowserMedia.controlScript(for: browser, ref: ref, js: $0, readBack: true, site: site) }
+            ?? (command == nil ? BrowserMedia.readTabScript(for: browser, ref: ref) : nil)
+        return script.flatMap { (try? run($0).get())?.stringValue }
+    }
+
     private func readTab(_ browser: BrowserMedia.Browser, ref: String, site: BrowserMedia.Site) {
-        guard !refreshInFlight, !tabReadInFlight, enabledBrowsers.contains(browser), browser.isRunning,
-              let script = BrowserMedia.readTabScript(for: browser, ref: ref) else { return }
+        guard !refreshInFlight, !tabReadInFlight, enabledBrowsers.contains(browser), browser.isRunning else { return }
         tabReadInFlight = true
         let historyBox = history
         scriptQueue.async { [weak self] in
-            let output: String?
-            if BrowserMedia.automationPermission(for: browser, askIfNeeded: false) == .granted,
-               case .success(let descriptor) = Self.run(script) { output = descriptor.stringValue }
-            else { output = nil }
+            let output = Self.runBrowser(browser, ref: ref, site: site)
             let sampled = Date()
             let parsed = BrowserMedia.parseControlResult(output ?? "")
             let state = parsed.stateJSON.flatMap { BrowserMedia.parseState($0, browser: browser, ref: ref, site: site, tabTitle: "") }
@@ -723,27 +731,40 @@ final class MusicController: ObservableObject {
             var chromeScanned = false
             let now = Date()
             for browser in browsers {
-                // Non-prompting check first: background polling must never pop up a dialog.
-                switch BrowserMedia.automationPermission(for: browser, askIfNeeded: false) {
-                case .granted: break
-                case .denied: issues[browser] = .automationDenied; continue
-                case .notDetermined: issues[browser] = .needsAutomation; continue
-                case .browserNotRunning, .unknown: continue
+                let scan: BrowserMedia.Scan
+                if browser == .chrome {
+                    let (result, permission) = ChromeMediaEvents.scan()
+                    if permission == .denied { issues[browser] = .automationDenied }
+                    if permission == .notDetermined { issues[browser] = .needsAutomation }
+                    guard permission == .granted else { continue }
+                    scan = result
+                } else {
+                    switch BrowserMedia.automationPermission(for: browser, askIfNeeded: false) {
+                    case .granted: break
+                    case .denied: issues[browser] = .automationDenied; continue
+                    case .notDetermined: issues[browser] = .needsAutomation; continue
+                    case .browserNotRunning, .unknown: continue
+                    }
+                    switch Self.run(BrowserMedia.listScript(for: browser)) {
+                    case .success(let descriptor):
+                        scan = BrowserMedia.parse(descriptor.stringValue ?? "", browser: browser)
+                    case .failure(let error):
+                        if error.isPermissionDenied { issues[browser] = .automationDenied }
+                        continue
+                    }
                 }
-                switch Self.run(BrowserMedia.listScript(for: browser)) {
-                case .success(let descriptor):
-                    let scan = BrowserMedia.parse(descriptor.stringValue ?? "", browser: browser)
-                    tabs += scan.tabs
-                    if let issue = scan.issue { issues[browser] = issue }
-                    if browser == .chrome { chromeMusicTabs = scan.musicTabCount; chromeScanned = true }
-                    var d = BrowserMedia.Diagnostics(date: now)
-                    d.musicTabs = scan.musicTabCount
-                    d.videoTabs = scan.supportedTabCount - scan.musicTabCount
-                    d.unreadable = scan.unreadableCount
-                    diagnostics[browser] = d
-                case .failure(let error):
-                    if error.isPermissionDenied { issues[browser] = .automationDenied }
+                tabs += scan.tabs
+                if let issue = scan.issue { issues[browser] = issue }
+                if browser == .chrome {
+                    chromeMusicTabs = scan.musicTabCount
+                    chromeScanned = scan.scanError == nil
                 }
+                var d = BrowserMedia.Diagnostics(date: now)
+                d.musicTabs = scan.musicTabCount
+                d.videoTabs = scan.supportedTabCount - scan.musicTabCount
+                d.unreadable = scan.unreadableCount
+                d.scanError = scan.scanError
+                diagnostics[browser] = d
             }
             // The YT Music PWA's window belongs to Chrome; if Chrome's scripting
             // didn't report any music.youtube.com tab while the PWA runs, say so.

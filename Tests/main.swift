@@ -607,6 +607,23 @@ await test("layout: external screen without notch keeps the menu bar empty when 
 
 // MARK: - Browser media (YouTube / YouTube Music)
 
+await test("Chrome media: identical window and tab IDs in different processes remain distinct") {
+    let first = ChromeMediaEvents.TabReference(pid: 100, windowID: 2, tabID: 8)
+    let second = ChromeMediaEvents.TabReference(pid: 101, windowID: 2, tabID: 8)
+    expect(ChromeMediaEvents.TabReference(first.string) == first, "round trips through media selection and controls")
+    expect(first.string != second.string, "a command for one Chrome instance cannot be sent to the other")
+    for malformed in ["2/8", "0/2/8", "100//8", "100/2/8/9"] {
+        expect(ChromeMediaEvents.TabReference(malformed) == nil, "reject ambiguous or malformed tab references")
+    }
+    let context = JSContext()!
+    let command = BrowserMedia.scopedJavaScript("(()=>{didExecute=true;return 'ok'})()", site: .youtubeMusic)
+    context.evaluateScript("var didExecute=false;var location={href:'https://music.youtube.com.example/watch?v=a'};")
+    expect(context.evaluateScript(command)?.toString() == "blocked", "reject lookalike origin before reaching the command")
+    expect(context.evaluateScript("didExecute")?.toBool() == false, "navigation guard prevents command side effects")
+    context.evaluateScript("location.href='https://music.youtube.com/watch?v=a';")
+    expect(context.evaluateScript(command)?.toString() == "ok", "allow the expected origin")
+}
+
 await test("browser media: only exact HTTPS YouTube / YouTube Music URLs are accepted") {
     let accepted: [(String, BrowserMedia.Site)] = [
         ("https://music.youtube.com/watch?v=abc&list=x", .youtubeMusic),
@@ -2672,8 +2689,8 @@ await test("power: charger and low-battery moments without jitter or repeats") {
     expect(!source.contains("pmset -a") && !source.contains("AuthorizationExecuteWithPrivileges") && !source.contains("sudo"), "never switches Low Power Mode itself")
 }
 
-await test("layout 0.1.1: shorter island, same widget cards and notch geometry") {
-    expect(IslandViewModel.expandedWidth == 560 && IslandViewModel.expandedWidth < 580, "20 pt shorter than 0.1.0")
+await test("layout: shorter island, same widget cards and notch geometry") {
+    expect(IslandViewModel.expandedWidth == 552, "expanded island uses the narrower layout")
     // 0.1.0: floor((580 − 2·20 − 3·10) / 4) = 127 for four cards; one to three cards were height-limited.
     for count in 1...4 {
         let old = floor(min(138, (580 - 40 - 10 * CGFloat(count - 1)) / CGFloat(count)))
@@ -2688,9 +2705,9 @@ await test("layout 0.1.1: shorter island, same widget cards and notch geometry")
     let model = IslandViewModel(geometry: NotchGeometry(screenFrame: NSRect(x: 0, y: 0, width: 1512, height: 982), hasNotch: true, notchRect: notch),
                                 timer: CountdownTimer(defaults: defaults), music: MusicController(defaults: defaults), stopwatch: Stopwatch(defaults: defaults))
     expect(model.neckWidth(for: .idle, hovering: false) == 185 && model.neckWidth(for: .expanded, hovering: false) == 185, "notch geometry unchanged")
-    expect(model.windowSize.width == 560 + 2 * IslandViewModel.windowPadding, "window follows the new width")
+    expect(model.windowSize.width == 552 + 2 * IslandViewModel.windowPadding, "window follows the new width")
     model.setExpanded(true)
-    expect(model.shapeContains(NSPoint(x: 754 - 270, y: 950 - 100)) && !model.shapeContains(NSPoint(x: 754 - 290, y: 950 - 100)), "expanded body is 560 wide")
+    expect(model.shapeContains(NSPoint(x: 754 - 270, y: 950 - 100)) && !model.shapeContains(NSPoint(x: 754 - 280, y: 950 - 100)), "expanded body is 552 wide")
 }
 
 await test("DMG 0.1.1: no dark header or title, icons and arrow kept, README hint, layout constants agree") {
@@ -2713,8 +2730,8 @@ await test("packaging & publishing: purpose strings, .gitignore, secret scan nev
     // private 0.3.x builds, so the build number must keep increasing (0.3.2 was 5)
     // and nothing may key migrations on the marketing version.
     let info = try PropertyListSerialization.propertyList(from: Data(contentsOf: URL(fileURLWithPath: "Resources/Info.plist")), format: nil) as? [String: Any]
-    expect(info?["CFBundleShortVersionString"] as? String == "0.1.4", "version 0.1.4 includes the in-place updater")
-    expect(Int(info?["CFBundleVersion"] as? String ?? "") ?? 0 > 9, "build number stays above v0.1.3 (9)")
+    expect(info?["CFBundleShortVersionString"] as? String == "0.1.5", "version 0.1.5 includes the Chrome media fix")
+    expect(Int(info?["CFBundleVersion"] as? String ?? "") ?? 0 > 10, "build number stays above v0.1.4 (10)")
     expect(info?["CFBundleIdentifier"] as? String == "local.notchisland.app", "bundle ID unchanged, so existing settings and Keychain items are kept")
     let providers = try String(contentsOfFile: "Sources/NotchIsland/Providers.swift", encoding: .utf8)
     expect(providers.contains("\"NotchIsland/0.1 (macOS)\""), "User-Agent uses the release series")
@@ -4046,7 +4063,7 @@ await test("pomodoro: compact pieces fit beside the notch in every language") {
     let clock = Mono()
     let (p, _, sub) = makePomodoro(clock: clock)
     _ = sub
-    let room = IslandViewModel.compactSideWidth - 10 // side padding
+    let room = IslandViewModel.compactSideWidth - IslandViewModel.compactIndicatorInset
     @MainActor func width<V: View>(_ view: V) -> CGFloat {
         let renderer = ImageRenderer(content: view.fixedSize().environment(\.colorScheme, .dark))
         return renderer.nsImage?.size.width ?? .infinity

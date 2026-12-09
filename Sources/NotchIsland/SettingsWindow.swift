@@ -810,6 +810,7 @@ struct MediaSettingsSection: View {
         var parts = [lang.t(.diagChecked, lang.time(d.date)),
                      lang.t(.diagTabs, "YouTube Music", "\(d.musicTabs)", "\(d.musicPlaying)"),
                      lang.t(.diagTabs, "YouTube", "\(d.videoTabs)", "\(d.videoPlaying)")]
+        if let code = d.scanError { parts.append(lang.t(.diagScanError, String(code))) }
         if d.unreadable > 0 { parts.append(lang.t(.diagUnreadable, "\(d.unreadable)")) }
         if d.youtubeMusicAppRunning { parts.append(lang.t(.diagAppRunning)) }
         let shown = d.shownSite.map { $0.displayName + " (" + lang.t(d.shownIsPlaying ? .nowPlaying : .paused) + ")" } ?? lang.t(.diagNothing)

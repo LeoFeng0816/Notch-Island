@@ -255,6 +255,14 @@ enum BrowserMedia {
         return prefixes.map { "\(variable) starts with \"\($0)\"" }.joined(separator: " or ")
     }
 
+    /// Check the current page again inside Chrome in case the tab navigated
+    /// between the Apple Event lookup and the read or control event.
+    static func scopedJavaScript(_ script: String, site: Site) -> String {
+        let prefixes = site == .youtubeMusic ? Array(allowedPrefixes.prefix(1)) : Array(allowedPrefixes.dropFirst())
+        let literals = prefixes.map { "'\($0)'" }.joined(separator: ",")
+        return "(()=>{if(![\(literals)].some(prefix=>location.href.startsWith(prefix)))return 'blocked';return \(script)})()"
+    }
+
     /// AppleScript string literal for a fixed snippet (round-trip tested).
     static func appleScriptString(_ text: String) -> String {
         "\"" + text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
@@ -522,6 +530,7 @@ enum BrowserMedia {
 
     struct Scan: Equatable {
         var tabs: [TabState] = []
+        var scanError: Int?
         var issue: Issue?
         /// Supported tabs seen (including ones whose state could not be read).
         var supportedTabCount = 0
@@ -980,6 +989,7 @@ enum BrowserMedia {
         var videoTabs = 0
         var videoPlaying = 0
         var unreadable = 0
+        var scanError: Int?
         var youtubeMusicAppRunning = false
         var shownSite: Site?
         var shownIsPlaying = false
@@ -994,7 +1004,11 @@ enum BrowserMedia {
 
     /// `askIfNeeded == false` never shows a prompt. Must run off the main thread.
     nonisolated static func automationPermission(for browser: Browser, askIfNeeded: Bool) -> Permission {
-        let target = NSAppleEventDescriptor(bundleIdentifier: browser.bundleID)
+        if browser == .chrome { return ChromeMediaEvents.permission(askIfNeeded: askIfNeeded) }
+        return automationPermission(to: NSAppleEventDescriptor(bundleIdentifier: browser.bundleID), askIfNeeded: askIfNeeded)
+    }
+
+    nonisolated static func automationPermission(to target: NSAppleEventDescriptor, askIfNeeded: Bool) -> Permission {
         guard let desc = target.aeDesc else { return .unknown }
         let status = AEDeterminePermissionToAutomateTarget(desc, typeWildCard, typeWildCard, askIfNeeded)
         switch status {
