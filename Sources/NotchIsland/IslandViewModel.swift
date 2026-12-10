@@ -68,6 +68,11 @@ final class IslandViewModel: ObservableObject {
     @Published var subpage: IslandSubpage = .none
     @Published private(set) var checkingSystemRecognition = false
     @Published private(set) var toast: IslandToast?
+    /// What the compact island shows on each side of the notch. One value drives
+    /// the drawn shape, the pointer hit target and `CompactContent`, so they change
+    /// together (also while the island stays compact, e.g. music starting or
+    /// pausing beside a running Pomodoro).
+    @Published private(set) var compactLayout = CompactLayout(leading: .none, trailing: .none)
     private var toastWork: DispatchWorkItem?
     /// Small card below the notch (low battery). Never shown over the expanded panel.
     @Published private(set) var banner: IslandBanner?
@@ -94,14 +99,27 @@ final class IslandViewModel: ObservableObject {
     var onUseCurrentLocation: (() -> Void)?
     private var cancellables: Set<AnyCancellable> = []
 
+    /// Indicator room beside the notch. Kept at the v0.1.3 value: the 10 pt
+    /// side padding stays, so pieces never sit pressed against the edge.
     static let compactSideWidth: CGFloat = 64
-    /// 0.1.1: 20 pt shorter than 0.1.0 (580). The widget page's padding and
-    /// card spacing shrink by the same amount, so four cards keep their
-    /// 127 pt size (see `widgetCardSide`).
-    static let expandedWidth: CGFloat = 560
+    /// 0.1.7 review: 40 pt narrower than v0.1.3 (560) for a slimmer, cleaner
+    /// panel. Widget cards scale with the row (four cards: 117 pt, see
+    /// `widgetCardSide`); the page insets stay at 13 pt.
+    static let expandedWidth: CGFloat = 520
     /// Horizontal padding of the widget page and spacing between its cards.
     static let widgetsHorizontalPadding: CGFloat = 13
     static let widgetCardSpacing: CGFloat = 8
+    /// Activities page (media + running tool). v0.1.3 used 20 pt insets, 16 pt
+    /// gaps and two equal columns; at 520 pt that left 223.5 pt per column, too
+    /// little for the English Pomodoro footer (237 pt) and the Chinese timer
+    /// presets (225 pt) at full size.
+    static let activitiesHorizontalPadding: CGFloat = 16
+    static let activitiesColumnGap: CGFloat = 12
+    static let activityToolColumnWidth: CGFloat = 240
+    /// Media column beside a tool: 520 − 2·16 − (12 + 1 + 12) − 240 = 223 pt.
+    static var activityMediaColumnWidth: CGFloat {
+        expandedWidth - 2 * activitiesHorizontalPadding - (2 * activitiesColumnGap + 1) - activityToolColumnWidth
+    }
     static let bannerWidth: CGFloat = 360
     static let bannerHeight: CGFloat = 58
     static let expandedContentHeight: CGFloat = 170
@@ -135,6 +153,36 @@ final class IslandViewModel: ObservableObject {
                 DispatchQueue.main.async { MainActor.assumeIsolated { self?.updateMode() } }
             }
             .store(in: &cancellables)
+        // Inputs of `CompactLayout` that don't change `isActive` (freshness, which
+        // activity holds a side) still re-resolve the compact layout.
+        Publishers.CombineLatest4(timer.$phase, Publishers.CombineLatest(music.$isPlaying, music.$isFreshPlayback),
+                                  stopwatch.$phase, self.pomodoro.livePublisher)
+            .map { _ in () }
+            .sink { [weak self] in
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.refreshCompactLayout() } }
+            }
+            .store(in: &cancellables)
+        compactLayout = resolveCompactLayout()
+    }
+
+    /// Same rule `CompactContent` used before: with a live Pomodoro only fresh
+    /// (really playing, recently sampled) music claims the left side.
+    func resolveCompactLayout() -> CompactLayout {
+        let live = pomodoro.isLive
+        return CompactLayout.resolve(toast: toast != nil,
+                                     musicPlaying: live ? music.isFreshPlayback : music.isPlaying,
+                                     timer: timer.phase, stopwatchActive: stopwatch.isActive, pomodoroLive: live)
+    }
+
+    func refreshCompactLayout() {
+        let layout = resolveCompactLayout()
+        guard layout != compactLayout else { return }
+        // Animate only a visible compact island; otherwise just keep it current.
+        if mode == .compact && isActive {
+            withAnimation(modeAnimation(expanding: false)) { compactLayout = layout }
+        } else {
+            compactLayout = layout
+        }
     }
 
     func setExpanded(_ expanded: Bool) {
@@ -244,6 +292,7 @@ final class IslandViewModel: ObservableObject {
     }
 
     private func updateMode() {
+        refreshCompactLayout()
         let active = hasLiveActivity || toast != nil || banner != nil
         let newMode: IslandMode = isExpanded ? .expanded : (active ? .compact : .idle)
         guard newMode != mode || active != isActive else { return }
@@ -267,7 +316,36 @@ final class IslandViewModel: ObservableObject {
     // MARK: Layout
 
     var menuBarHeight: CGFloat { geometry.notchSize.height }
-    var compactWidth: CGFloat { geometry.notchSize.width + 2 * Self.compactSideWidth }
+    var compactWidth: CGFloat { geometry.notchSize.width + 2 * compactMetrics.side }
+    var compactMetrics: CompactMetrics { Self.compactMetrics(for: compactLayout) }
+
+    /// Width of each wing beside the notch and the outer padding of its content.
+    struct CompactMetrics: Equatable {
+        var side: CGFloat
+        var padding: CGFloat
+    }
+
+    /// v0.1.3 wings (64 pt, 10 pt padding) for timers, stopwatch, Pomodoro and toasts.
+    static let compactBaseline = CompactMetrics(side: compactSideWidth, padding: 10)
+    /// Artwork + six live bars: 2 × 40 = 80 pt beside the notch (v0.1.3: 128).
+    /// 9 pt outer padding: the 20 pt artwork ends 11 pt from the notch, clear
+    /// of the 11 pt outer corner radius.
+    static let compactMusic = CompactMetrics(side: 40, padding: 9)
+    /// The 18 pt waveform frame sits 8 pt from the notch: 40 − 8 − 18 = 14 pt outer inset.
+    static let compactMusicBarsNotchGap: CGFloat = 8
+    static var compactMusicBarsOuterInset: CGFloat { compactMusic.side - compactMusicBarsNotchGap - MusicBars.frameWidth }
+    /// Artwork + a time (Pomodoro, timer incl. "Done", stopwatch): 2 × 58 = 116 pt,
+    /// with a slightly smaller outer padding so the time (≈ 48 pt with the
+    /// Pomodoro glyph) keeps its full size.
+    static let compactMusicWithTime = CompactMetrics(side: 58, padding: 8)
+
+    static func compactMetrics(for layout: CompactLayout) -> CompactMetrics {
+        guard layout.leading == .artwork else { return compactBaseline }
+        switch layout.trailing {
+        case .musicBars, .none: return compactMusic
+        default: return compactMusicWithTime
+        }
+    }
 
     /// Width of the part that lives inside the menu bar: the physical notch when
     /// nothing is going on, the notch plus side indicators while active.
@@ -323,7 +401,8 @@ final class IslandViewModel: ObservableObject {
     }
 
     var windowSize: CGSize {
-        CGSize(width: max(Self.expandedWidth, compactWidth + 12) + 2 * Self.windowPadding,
+        // Baseline wings, not the current layout: the window never resizes with playback.
+        CGSize(width: max(Self.expandedWidth, geometry.notchSize.width + 2 * Self.compactSideWidth + 12) + 2 * Self.windowPadding,
                height: menuBarHeight + Self.floatingGap + Self.maxContentHeight + Self.windowPadding)
     }
 

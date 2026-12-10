@@ -17,6 +17,49 @@ enum MusicRecognitionMode: String, CaseIterable {
     static func resolve(_ value: String) -> Self { Self(rawValue: value) ?? .songFinder }
 }
 
+/// Quick-action row: equal-width capsules, except that a button whose label
+/// (plus `labelInset` per side) needs more than the equal share gets exactly
+/// that and the others split the rest. At the 520 pt island this only widens
+/// the English "Music Recognition" button; Chinese labels stay equal.
+struct QuickActionsRow: Layout {
+    static let labelInset: CGFloat = 8
+    var spacing: CGFloat = 8
+
+    static func widths(ideal: [CGFloat], total: CGFloat, spacing: CGFloat) -> [CGFloat] {
+        guard !ideal.isEmpty else { return [] }
+        let available = max(0, total - spacing * CGFloat(ideal.count - 1))
+        var wide = Set<Int>()
+        while true {
+            let flexible = ideal.indices.filter { !wide.contains($0) }
+            let taken = wide.reduce(0) { $0 + ideal[$1] }
+            guard !flexible.isEmpty, taken <= available else {
+                // Not even the labels fit: shrink proportionally (labels may then scale down).
+                let sum = ideal.reduce(0, +)
+                return ideal.map { sum > 0 ? $0 * available / sum : available / CGFloat(ideal.count) }
+            }
+            let share = (available - taken) / CGFloat(flexible.count)
+            let grown = flexible.filter { ideal[$0] > share }
+            if grown.isEmpty { return ideal.indices.map { wide.contains($0) ? ideal[$0] : share } }
+            wide.formUnion(grown)
+        }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let ideal = subviews.map { $0.sizeThatFits(.unspecified) }
+        return CGSize(width: proposal.width ?? ideal.reduce(0) { $0 + $1.width } + spacing * CGFloat(max(0, subviews.count - 1)),
+                      height: proposal.height ?? ideal.map(\.height).max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let widths = Self.widths(ideal: subviews.map { $0.sizeThatFits(.unspecified).width }, total: bounds.width, spacing: spacing)
+        var x = bounds.minX
+        for (subview, width) in zip(subviews, widths) {
+            subview.place(at: CGPoint(x: x, y: bounds.minY), proposal: ProposedViewSize(width: width, height: bounds.height))
+            x += width + spacing
+        }
+    }
+}
+
 struct QuickActionsBar: View {
     @ObservedObject var model: IslandViewModel
     @ObservedObject var lang: LanguageSettings
@@ -38,7 +81,7 @@ struct QuickActionsBar: View {
     }
 
     var body: some View {
-        HStack(spacing: 8) {
+        QuickActionsRow(spacing: 8) {
             action("doc.on.clipboard", .qaClipboard) {
                 withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.32, dampingFraction: 0.86)) { model.subpage = .clipboard }
             }
@@ -59,6 +102,7 @@ struct QuickActionsBar: View {
                 Image(systemName: "waveform.and.magnifyingglass").font(.system(size: 11, weight: .semibold))
                 Text(lang.t(.qaShazam)).font(.system(size: 10.5, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.7)
             }
+            .padding(.horizontal, QuickActionsRow.labelInset)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background {
                 Capsule().fill(.white.opacity(0.1))
@@ -100,6 +144,7 @@ struct QuickActionsBar: View {
                 Image(systemName: symbol).font(.system(size: 11, weight: .semibold))
                 Text(lang.t(key)).font(.system(size: 10.5, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.75)
             }
+            .padding(.horizontal, QuickActionsRow.labelInset)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Capsule().fill(.white.opacity(0.1)))
             .foregroundStyle(.white.opacity(0.9))

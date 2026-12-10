@@ -1663,7 +1663,28 @@ await test("audio: artwork palette, real-sample band levels, silence detection, 
     }
     let low = AudioLevels.bands(sine(120, amp: 0.5), sampleRate: 48_000)
     let high = AudioLevels.bands(sine(3000, amp: 0.5), sampleRate: 48_000)
-    expect(low.firstIndex(of: low.max()!) == 0 && high.firstIndex(of: high.max()!) == 3, "band follows frequency: low \(low), high \(high)")
+    expect(low.count == 6 && AudioLevels.edges.count == AudioLevels.bandCount + 1, "six bands")
+    expect(zip(AudioLevels.edges, AudioLevels.edges.dropFirst()).allSatisfy { $0 < $1 }, "increasing cutoffs")
+    expect(low.firstIndex(of: low.max()!) == 0 && high.firstIndex(of: high.max()!) == 4, "band follows frequency: low \(low), high \(high)")
+    // One tone per band centre lands in that band (distinct cutoffs, no shared-bin aliasing).
+    for (band, hz) in [100.0, 250, 630, 1600, 4000, 9000].enumerated() {
+        let levels = AudioLevels.bands(sine(hz, amp: 0.5), sampleRate: 48_000)
+        expect(levels.firstIndex(of: levels.max()!) == band, "\(hz) Hz → band \(band): \(levels)")
+    }
+    // Low and odd sample rates: half-open, non-overlapping bin ranges inside 1…512 (Nyquist excluded).
+    for rate in [8_000.0, 11_025, 22_050, 44_100, 48_000, 96_000] {
+        let ranges = LevelAnalyzer.binRanges(sampleRate: rate)
+        expect(ranges.count == 6 && ranges.allSatisfy { $0.lowerBound >= 1 && $0.upperBound <= LevelAnalyzer.size / 2 },
+               "\(rate) Hz: ranges inside the spectrum \(ranges)")
+        expect(zip(ranges, ranges.dropFirst()).allSatisfy { $0.upperBound <= $1.lowerBound }, "\(rate) Hz: no shared bins \(ranges)")
+        let levels = AudioLevels.bands(sine(440, amp: 0.5, rate: rate), sampleRate: rate)
+        expect(levels.count == 6 && levels.allSatisfy { (0...1).contains($0) }, "\(rate) Hz sample rate: \(levels)")
+    }
+    // 8 kHz: Nyquist is 4 kHz, so the 6–14 kHz band is empty and reads 0 even for a near-Nyquist tone.
+    let nearNyquist = AudioLevels.bands(sine(3_900, amp: 0.5, rate: 8_000), sampleRate: 8_000)
+    expect(LevelAnalyzer.binRanges(sampleRate: 8_000)[5].isEmpty, "8 kHz: top band has no bins")
+    expect(nearNyquist[5] == 0 && nearNyquist.firstIndex(of: nearNyquist.max()!) == 4, "8 kHz near-Nyquist tone → band 4, top band 0: \(nearNyquist)")
+    expect(LevelAnalyzer(sampleRate: .infinity) == nil && LevelAnalyzer(sampleRate: .nan) == nil, "non-finite sample rate rejected")
     expect(AudioLevels.bands([Float](repeating: 0, count: 1024), sampleRate: 48_000).allSatisfy { $0 == 0 }, "silence → zero bars (nothing invented)")
     let quiet = AudioLevels.bands(sine(120, amp: 0.02), sampleRate: 48_000)
     expect(low[0] > quiet[0] && low.allSatisfy { (0...1).contains($0) }, "louder → taller, bounded")
@@ -1787,38 +1808,113 @@ await test("audio: allocation-free capture path, cached analyser, sessions, outp
 
     // Results from a stopped / older capture session are ignored.
     let monitor = AudioLevelMonitor(defaults: freshDefaults())
-    monitor.receive([0.9, 0.9, 0.9, 0.9, 0.9], session: monitor.session - 1)
+    monitor.receive([0.9, 0.9, 0.9, 0.9, 0.9, 0.9], session: monitor.session - 1)
     expect(monitor.levels == nil && monitor.state == .off, "stale session dropped")
-    monitor.receive([0.9, 0.9, 0.9, 0.9, 0.9], session: monitor.session)
+    monitor.receive([0.9, 0.9, 0.9, 0.9, 0.9, 0.9], session: monitor.session)
     expect(monitor.levels == nil, "no running capture → nothing shown")
     monitor.outputDeviceChanged()
     expect(monitor.state == .off, "device change while off touches nothing")
 }
 
 
-await test("music bars: original animation restored, cover-colour gradient, real levels only when available") {
-    // Exactly the original MusicBars formula (4 bars, 0.35 + 0.65·|sin(t·(5.2+1.3i) + 1.7i)|).
+await test("music bars: six thick lines, high-contrast motion, cover-colour gradient, real levels only when available") {
+    typealias Bars = MusicBars
+    // Original tempo and phases (5.2 + 1.3i rad/s, 1.7i), eased toward the peaks: |sin|^0.8.
     for t in [0.0, 0.37, 1.9, 12.25, 600.5] {
-        for i in 0..<MusicBars.barCount {
-            let expected = 0.35 + 0.65 * abs(sin(t * (5.2 + Double(i) * 1.3) + Double(i) * 1.7))
-            expect(abs(MusicBars.level(index: i, time: t, isPlaying: true, realLevels: nil) - expected) < 1e-12, "bar \(i) at \(t)")
+        for i in 0..<Bars.barCount {
+            let expected = pow(abs(sin(t * (5.2 + Double(i) * 1.3) + Double(i) * 1.7)), 0.8)
+            expect(abs(Bars.level(index: i, time: t, isPlaying: true, realLevels: nil) - expected) < 1e-12, "bar \(i) at \(t)")
         }
     }
-    expect(MusicBars.barCount == 4, "four bars as before")
-    expect(MusicBars.height(isPlaying: true, realLevels: nil) == 12, "decorative bars retain original height")
-    expect(MusicBars.height(isPlaying: true, realLevels: []) == 12, "empty measurements retain original height")
-    expect(MusicBars.height(isPlaying: false, realLevels: [1]) == 12, "paused bars retain original height")
-    expect(MusicBars.height(isPlaying: true, realLevels: [1]) == 15, "only live audio bars are taller")
-    let samples = stride(from: 0.0, to: 2.0, by: 1 / 30).map { MusicBars.level(index: 0, time: $0, isPlaying: true, realLevels: nil) }
-    expect(Set(samples.map { Int($0 * 100) }).count > 20 && samples.min()! >= 0.35 && samples.max()! <= 1, "keeps moving within 35–100 % without audio access")
-    expect((0..<4).allSatisfy { MusicBars.level(index: $0, time: 3, isPlaying: false, realLevels: nil) == 0.25 }, "paused → resting at 25 %")
-    expect(MusicBars.level(index: 2, time: 3, isPlaying: false, realLevels: [1, 1, 1, 1, 1]) == 0.25, "paused even with real data")
-    // Real levels drive the heights only when present (same range).
-    expect(MusicBars.level(index: 0, time: 9, isPlaying: true, realLevels: [0, 0.5, 1, 0.2, 0.9]) == 0.35, "silent band → minimum")
-    expect(MusicBars.level(index: 2, time: 9, isPlaying: true, realLevels: [0, 0.5, 1, 0.2, 0.9]) == 1, "loud band → full")
-    expect(MusicBars.level(index: 3, time: 9, isPlaying: true, realLevels: [0.5]) == 0.35 + 0.65 * 0.5, "fewer bands than bars clamps index")
+    expect(Bars.barCount == 6 && Bars.barCount == AudioLevels.bandCount, "six bars, one per real band")
+    let drawn = CGFloat(Bars.barCount) * Bars.barWidth + CGFloat(Bars.barCount - 1) * Bars.barGap
+    expect(Bars.barWidth == 2.2 && Bars.barGap == 0.56, "2.2 pt lines, 0.56 pt gaps")
+    expect(abs(drawn - (4 * 2.5 + 3 * 2)) < 1e-9 && Bars.frameWidth == 18,
+           "six bars draw the original four-bar width (16 pt) in the original 18 pt frame: \(drawn)")
+
+    // Heights per placement. Compact on a 32 pt notch: 22 pt decorative, 23 pt real.
+    let notch32 = Bars.Placement.compact(rowHeight: 32)
+    expect(Bars.height(isPlaying: true, realLevels: nil, placement: notch32) == 22, "decorative peak 22 pt")
+    expect(Bars.height(isPlaying: true, realLevels: [], placement: notch32) == 22, "empty measurements stay decorative")
+    expect(Bars.height(isPlaying: false, realLevels: [1], placement: notch32) == 22, "paused uses the decorative height")
+    expect(Bars.height(isPlaying: true, realLevels: [1], placement: notch32) == 23, "real peak 23 pt")
+    expect(Bars.viewportHeight(for: notch32) == 23 && Bars.layoutHeight(for: notch32) == 23, "fixed 23 pt compact viewport")
+    for row: CGFloat in [24, 32, 37, 38] {
+        let p = Bars.Placement.compact(rowHeight: row)
+        let viewport = Bars.viewportHeight(for: p)
+        for real in [nil, [Float(1)]] {
+            let h = Bars.height(isPlaying: true, realLevels: real, placement: p)
+            expect(h <= viewport, "\(row) pt row: lines (\(h)) fit the view bounds (\(viewport)), never clipped")
+        }
+        expect(viewport <= row - 2 * Bars.compactVerticalMargin && Bars.layoutHeight(for: p) <= row,
+               "\(row) pt row keeps 4.5 pt clear above and below")
+    }
+    expect(Bars.height(isPlaying: true, realLevels: [1], placement: .compact(rowHeight: 24)) == 15, "24 pt menu bar → 15 pt lines")
+    expect(Bars.height(isPlaying: true, realLevels: [1], placement: .compact(rowHeight: 38)) == 23, "taller notches don't grow past 23 pt")
+    // Expanded: the 12 pt layout slot is unchanged; the viewport overflows evenly by ≤ 3 pt.
+    expect(Bars.layoutHeight(for: .expanded) == 12, "expanded layout stays the original 12 pt")
+    expect(Bars.viewportHeight(for: .expanded) == 18, "expanded viewport 18 pt")
+    expect(Bars.height(isPlaying: true, realLevels: nil, placement: .expanded) == 18
+           && Bars.height(isPlaying: true, realLevels: [1], placement: .expanded) == 18, "expanded lines capped at 18 pt")
+    expect((Bars.viewportHeight(for: .expanded) - Bars.layoutHeight(for: .expanded)) / 2 <= 3, "≤ 3 pt overflow (the row gap)")
+
+    // Dot…full: round 2.2 pt minimum (as tall as the line is wide), full peak, clamped.
+    expect(Bars.minimumHeight == Bars.barWidth, "shortest line is a round dot")
+    expect(Bars.barHeight(level: 0, maxHeight: 22) == 2.2 && Bars.barHeight(level: 1, maxHeight: 22) == 22, "dot to peak")
+    expect(Bars.barHeight(level: -1, maxHeight: 22) == 2.2 && Bars.barHeight(level: 2, maxHeight: 22) == 22, "levels clamp")
+    expect(Bars.barHeight(level: 1, maxHeight: 1) == 2.2, "never shorter than a dot")
+    expect(stride(from: 0.0, through: 1, by: 0.01).allSatisfy { Bars.barHeight(level: $0, maxHeight: 23) >= Bars.barWidth },
+           "no squat ovals at any level")
+    expect(abs(Bars.barHeight(level: 0.5, maxHeight: 22) - 12) < 1e-9, "typical heights unchanged by the thicker line")
+    expect(Bars.barHeight(level: Bars.pausedLevel, maxHeight: 22) == 6, "paused lines rest at 6 pt")
+    expect((0..<6).allSatisfy { Bars.level(index: $0, time: 3, isPlaying: false, realLevels: nil) == Bars.pausedLevel }, "paused → resting")
+    expect(Bars.level(index: 2, time: 3, isPlaying: false, realLevels: [1, 1, 1, 1, 1, 1]) == Bars.pausedLevel, "paused even with real data")
+
+    // Decorative motion in points: lively, clearly taller than the previous candidate
+    // (2 + 15 × sin² pt, ≈ 9.5 pt typical), with long and dot-like lines at once.
+    let samples = stride(from: 0.0, to: 2.0, by: 1 / 30).map { Bars.level(index: 0, time: $0, isPlaying: true, realLevels: nil) }
+    expect(Set(samples.map { Int($0 * 100) }).count > 20, "keeps moving without audio access")
+    expect(samples.min()! < 0.2 && samples.max()! > 0.97, "each line reaches the dot and the peak")
+    var mean = 0.0, previousMean = 0.0, spread = 0.0, withShort = 0.0, withLong = 0.0, frames = 0.0
+    for t in stride(from: 0.0, to: 20.0, by: 1 / 30) {
+        let row = (0..<Bars.barCount).map { Double(Bars.barHeight(level: Bars.level(index: $0, time: t, isPlaying: true, realLevels: nil), maxHeight: 22)) }
+        let previous = (0..<Bars.barCount).map { i -> Double in
+            let s = sin(t * (5.2 + Double(i) * 1.3) + Double(i) * 1.7); return (0.12 + 0.88 * s * s) * 17
+        }
+        mean += row.reduce(0, +) / 6; previousMean += previous.reduce(0, +) / 6
+        spread += row.max()! - row.min()!
+        if row.min()! <= 6 { withShort += 1 }
+        if row.max()! >= 18 { withLong += 1 }
+        frames += 1
+    }
+    mean /= frames; previousMean /= frames; spread /= frames
+    expect(mean > 14 && mean > previousMean * 1.4, "typical line clearly taller: \(mean) pt vs \(previousMean) pt")
+    expect(spread > 12, "long and short lines differ by over 12 pt on average: \(spread)")
+    expect(withShort / frames > 0.25 && withLong / frames > 0.8,
+           "often a dot-like (≤ 6 pt) line beside a long (≥ 18 pt) one: \(withShort / frames), \(withLong / frames)")
+
+    // Real levels: own band per bar; monotone per-band display curve keeping zero and full scale,
+    // steeper where loud music sits, never below the previous candidate's heights.
+    expect(Bars.displayLevel(0) == 0 && Bars.displayLevel(1) == 1, "display curve keeps endpoints")
+    expect(Bars.displayLevel(-1) == 0 && Bars.displayLevel(2) == 1, "display curve clamps")
+    let ramp = stride(from: Float(0), through: 1, by: 0.05).map(Bars.displayLevel)
+    expect(zip(ramp, ramp.dropFirst()).allSatisfy { $0 < $1 }, "display curve preserves order")
+    expect(Bars.displayLevel(0.9) - Bars.displayLevel(0.7) > 0.27, "near-saturated bands are spread apart (1.4× slope)")
+    for v in stride(from: Float(0.05), through: 1, by: 0.05) {
+        let now = Double(Bars.barHeight(level: Bars.displayLevel(v), maxHeight: 23))
+        let previous = (0.12 + 0.88 * Double(v) * Double(v)) * 19
+        expect(now >= previous, "real band \(v): \(now) pt ≥ previous \(previous) pt")
+    }
+    let six: [Float] = [0, 0.2, 0.4, 0.6, 0.8, 1]
+    for i in 0..<6 {
+        expect(Bars.level(index: i, time: 9, isPlaying: true, realLevels: six) == Bars.displayLevel(six[i]), "bar \(i) follows its own band")
+    }
+    let real: [Float] = [0, 0.5, 1, 0.2, 0.9, 0.7]
+    expect(Bars.level(index: 0, time: 9, isPlaying: true, realLevels: real) == 0, "silent band → dot")
+    expect(Bars.level(index: 2, time: 9, isPlaying: true, realLevels: real) == 1, "full-scale band → full")
+    expect(Bars.level(index: 3, time: 9, isPlaying: true, realLevels: [0.5]) == Bars.displayLevel(0.5), "fewer bands than bars clamps index")
     expect(MusicBars.level(index: 1, time: 9, isPlaying: true, realLevels: []) == MusicBars.level(index: 1, time: 9, isPlaying: true, realLevels: nil),
-           "empty data → original animation")
+           "empty data → decorative animation")
     // A default monitor provides no levels, so the default view is the original animation.
     expect(AudioLevelMonitor(defaults: freshDefaults()).levels == nil, "default: decorative animation")
     // Colours: cover gradient top→bottom, original green without artwork.
@@ -2689,27 +2785,242 @@ await test("power: charger and low-battery moments without jitter or repeats") {
     expect(!source.contains("pmset -a") && !source.contains("AuthorizationExecuteWithPrivileges") && !source.contains("sudo"), "never switches Low Power Mode itself")
 }
 
-await test("layout 0.1.6: v0.1.4 island proportions, same widget cards and notch geometry") {
-    expect(IslandViewModel.expandedWidth == 560 && IslandViewModel.expandedWidth < 580, "same 560 pt width as v0.1.4")
-    expect(IslandViewModel.compactSideWidth == 64, "compact indicator sides match v0.1.4")
-    expect(IslandViewModel.widgetsHorizontalPadding == 13, "widget page insets match v0.1.4")
-    // 0.1.0: floor((580 − 2·20 − 3·10) / 4) = 127 for four cards; one to three cards were height-limited.
-    for count in 1...4 {
-        let old = floor(min(138, (580 - 40 - 10 * CGFloat(count - 1)) / CGFloat(count)))
-        expect(IslandViewModel.widgetCardSide(count: count, rowHeight: 138) >= old, "\(count) cards keep their size (\(old))")
-    }
-    expect(IslandViewModel.widgetCardSide(count: 4, rowHeight: 138) == 127, "four cards: 127 pt")
+await test("layout 0.1.7 review: 520 pt expanded body, v0.1.3 compact sides and notch geometry") {
+    // v0.1.3 (and v0.1.4/v0.1.6) shipped 560 / 64 / 13 with a 10 pt compact inset.
+    expect(IslandViewModel.expandedWidth == 520 && IslandViewModel.expandedWidth < 560, "expanded body 40 pt narrower than v0.1.3")
+    expect(IslandViewModel.compactSideWidth == 64, "compact indicator sides stay at the v0.1.3 width")
+    expect(IslandViewModel.widgetsHorizontalPadding == 13, "widget page insets stay at the v0.1.3 value")
+    // Real widget row: 230 − 6 − 14 (page padding) − 34 (quick actions) − 6 (spacing) = 170 pt.
+    let row: CGFloat = IslandViewModel.widgetsContentHeight - 6 - 14 - IslandViewModel.quickActionsHeight - 6
+    expect(row == 170, "widget row height \(row)")
+    expect(IslandViewModel.widgetCardSide(count: 4, rowHeight: row) == 117, "four cards: 117 pt (v0.1.3: 127)")
+    expect(IslandViewModel.widgetCardSide(count: 3, rowHeight: row) == 159, "three cards: 159 pt")
+    for count in 1...2 { expect(IslandViewModel.widgetCardSide(count: count, rowHeight: row) == row, "\(count) cards stay height-limited") }
     expect(WidgetsPage.spacing == IslandViewModel.widgetCardSpacing, "page uses the same spacing")
     let quick = (IslandViewModel.expandedWidth - 2 * IslandViewModel.widgetsHorizontalPadding - 3 * 8) / 4
-    expect(quick >= 125, "quick-action buttons stay wide: \(quick)")
+    expect(quick >= 117, "quick-action buttons stay wide: \(quick)")
     let defaults = freshDefaults()
     let notch = NSRect(x: 662, y: 950, width: 185, height: 32)
     let model = IslandViewModel(geometry: NotchGeometry(screenFrame: NSRect(x: 0, y: 0, width: 1512, height: 982), hasNotch: true, notchRect: notch),
                                 timer: CountdownTimer(defaults: defaults), music: MusicController(defaults: defaults), stopwatch: Stopwatch(defaults: defaults))
     expect(model.neckWidth(for: .idle, hovering: false) == 185 && model.neckWidth(for: .expanded, hovering: false) == 185, "notch geometry unchanged")
-    expect(model.windowSize.width == 560 + 2 * IslandViewModel.windowPadding, "window follows the v0.1.4 width")
+    expect(model.compactWidth == 185 + 128, "compact footprint unchanged: \(model.compactWidth)")
+    expect(model.windowSize.width == 520 + 2 * IslandViewModel.windowPadding, "window follows the 520 pt width")
     model.setExpanded(true)
-    expect(model.shapeContains(NSPoint(x: 754 - 270, y: 950 - 100)) && !model.shapeContains(NSPoint(x: 754 - 290, y: 950 - 100)), "expanded body is 560 wide")
+    // Notch centre x = 754.5; the body spans 494.5 … 1014.5 at mid-height.
+    expect(model.shapeContains(NSPoint(x: 754 - 255, y: 950 - 100)) && !model.shapeContains(NSPoint(x: 754 - 265, y: 950 - 100)),
+           "expanded body is 520 wide (left)")
+    expect(model.shapeContains(NSPoint(x: 754 + 255, y: 950 - 100)) && !model.shapeContains(NSPoint(x: 754 + 265, y: 950 - 100)),
+           "expanded body is 520 wide (right)")
+}
+
+await test("layout 0.1.7 review: quick actions, tool panels and header fit 520 pt in every language") {
+    let lang = LanguageSettings.shared
+    let saved = lang.language; defer { lang.language = saved }
+    @MainActor func width<V: View>(_ view: V) -> CGFloat {
+        let renderer = ImageRenderer(content: view.fixedSize().environment(\.colorScheme, .dark))
+        return renderer.nsImage?.size.width ?? .infinity
+    }
+    // Quick actions: icon (11 pt) + 5 + label (10.5 pt) + 8 pt capsule per side, at full size.
+    let row = IslandViewModel.expandedWidth - 2 * IslandViewModel.widgetsHorizontalPadding
+    let inset = QuickActionsRow.labelInset
+    expect(inset == 8, "8 pt between label and capsule edge")
+    // Activities: tool column fixed, media takes the rest.
+    let column = IslandViewModel.activityToolColumnWidth
+    let media = IslandViewModel.activityMediaColumnWidth
+    expect(media == 223, "media column beside a tool: \(media) (v0.1.3: 243.5)")
+    // Artwork 72 + 12 gap, then at least the transport controls (30 + 8 + 34 + 8 + 30 = 110) with room to spare.
+    expect(media - 84 >= 130, "media text column \(media - 84) holds the 110 pt controls")
+    let d = freshDefaults()
+    let timer = CountdownTimer(defaults: d)
+    let stopwatch = Stopwatch(defaults: d)
+    let clock = Mono()
+    let (pomodoro, _, sub) = makePomodoro(d, clock: clock)
+    _ = sub
+    timer.start(minutes: 59); stopwatch.start(); pomodoro.start()
+    defer { timer.reset(); stopwatch.reset() }
+    for language in [AppLanguage.english, .traditionalChinese, .simplifiedChinese] {
+        lang.language = language
+        let actions: [(String, L10nKey)] = [("doc.on.clipboard", .qaClipboard), ("camera.viewfinder", .qaScreenshot),
+                                            ("record.circle", .qaScreenRecord), ("waveform.and.magnifyingglass", .qaShazam)]
+        let needs = actions.map { symbol, key in
+            width(HStack(spacing: 5) {
+                Image(systemName: symbol).font(.system(size: 11, weight: .semibold))
+                Text(lang.t(key)).font(.system(size: 10.5, weight: .semibold)).lineLimit(1)
+            }) + 2 * inset
+        }
+        let widths = QuickActionsRow.widths(ideal: needs, total: row, spacing: 8)
+        expect(abs(widths.reduce(0, +) + 24 - row) < 0.01, "\(language) quick actions fill the row: \(widths)")
+        for (i, (_, key)) in actions.enumerated() {
+            expect(widths[i] >= needs[i], "\(language) quick action \(key): \(widths[i]) ≥ \(needs[i])")
+            expect(widths[i] >= 100, "\(language) quick action \(key) stays a wide capsule: \(widths[i])")
+        }
+        if language != .english {
+            expect(Set(widths).count == 1, "\(language) quick actions stay equal width: \(widths)")
+        }
+        for tool in ActivityTool.allCases {
+            let all = ActivityTool.allCases
+            let panel: CGFloat
+            switch tool {
+            case .timer: panel = width(TimerPanel(timer: timer, lang: lang, tool: .constant(tool), options: all))
+            case .stopwatch: panel = width(StopwatchPanel(stopwatch: stopwatch, lang: lang, tool: .constant(tool), options: all))
+            case .pomodoro: panel = width(PomodoroPanel(pomodoro: pomodoro, lang: lang, tool: .constant(tool), options: all))
+            }
+            expect(panel <= column, "\(language) \(tool) panel beside media: \(panel) ≤ \(column)")
+        }
+        // Header: app name on the left, page switcher centred; they must not meet.
+        let name = width(Text(lang.t(.appName)).font(.system(size: 11, weight: .semibold)))
+        let model = IslandViewModel(geometry: NotchGeometry(screenFrame: NSRect(x: 0, y: 0, width: 1512, height: 982), hasNotch: true,
+                                                            notchRect: NSRect(x: 662, y: 950, width: 185, height: 32)),
+                                    timer: timer, music: MusicController(defaults: d), stopwatch: stopwatch)
+        let switcher = width(PageSwitcher(model: model, lang: lang))
+        let inner = IslandViewModel.expandedWidth - 2 * (IslandViewModel.activitiesHorizontalPadding + 2)
+        expect(name + 12 <= (inner - switcher) / 2, "\(language) header: name \(name) clear of centred switcher \(switcher)")
+    }
+}
+
+await test("compact 0.1.7 review: narrower wings while music plays, v0.1.3 wings otherwise") {
+    typealias M = IslandViewModel
+    expect(M.compactBaseline == .init(side: 64, padding: 10), "baseline = v0.1.3 (64 pt wings, 10 pt padding)")
+    let music = CompactLayout(leading: .artwork, trailing: .musicBars)
+    expect(M.compactMetrics(for: music) == .init(side: 40, padding: 9), "music only: 2 × 40 = 80 pt")
+    for trailing in [CompactSlot.pomodoroTime(glyph: true), .timerTime, .stopwatchTime] {
+        expect(M.compactMetrics(for: CompactLayout(leading: .artwork, trailing: trailing)) == .init(side: 58, padding: 8),
+               "music + \(trailing): 2 × 58 = 116 pt")
+    }
+    for layout in [CompactLayout(leading: .toast, trailing: .toast), CompactLayout(leading: .pomodoroBadge, trailing: .pomodoroTime(glyph: false)),
+                   CompactLayout(leading: .timerIcon, trailing: .timerTime), CompactLayout(leading: .stopwatchIcon, trailing: .stopwatchTime),
+                   CompactLayout(leading: .timerCompact, trailing: .pomodoroTime(glyph: true)), CompactLayout(leading: .pomodoroBadge, trailing: .timerTime)] {
+        expect(M.compactMetrics(for: layout) == M.compactBaseline, "no music → unchanged: \(layout)")
+    }
+    // Real content widths in each wing (wing − outer padding), every language.
+    let lang = LanguageSettings.shared
+    let saved = lang.language; defer { lang.language = saved }
+    @MainActor func width<V: View>(_ view: V) -> CGFloat {
+        ImageRenderer(content: view.fixedSize().environment(\.colorScheme, .dark)).nsImage?.size.width ?? .infinity
+    }
+    let musicRoom = M.compactMusic.side - M.compactMusic.padding
+    let timeRoom = M.compactMusicWithTime.side - M.compactMusicWithTime.padding
+    // Music only: artwork keeps the 9 pt wing padding; the waveform frame is anchored 8 pt from the notch.
+    let artworkGap = musicRoom - max(16, 32 - 12)
+    let barsOuter = M.compactMusicBarsOuterInset
+    let barsGap = M.compactMusic.side - barsOuter - MusicBars.frameWidth
+    expect(musicRoom == 31 && artworkGap == 11, "20 pt artwork: 9 pt outer, \(artworkGap) pt to the notch")
+    expect(barsOuter == 14 && barsGap == 8, "18 pt waveform frame: \(barsOuter) pt outer, \(barsGap) pt to the notch (was 24 pt)")
+    expect(barsGap + (MusicBars.frameWidth - 16) / 2 == 9, "drawn bars start 9 pt from the notch")
+    expect(M.compactMusic.padding >= 9, "≥ 9 pt clearance from the 11 pt outer corner radius")
+    expect(185 + 2 * M.compactMusic.side == 265 && 179 + 2 * M.compactMusic.side == 259, "185 pt notch → 265 pt, 179 pt notch → 259 pt")
+    let clock = Mono()
+    let (p, _, sub) = makePomodoro(clock: clock)
+    _ = sub
+    let font = Font.system(size: 12.5, weight: .semibold, design: .rounded)
+    for language in [AppLanguage.english, .traditionalChinese, .simplifiedChinese] {
+        lang.language = language
+        // The size CompactContent actually passes beside the artwork; 12.5 pt everywhere else.
+        let besideMusic = CompactContent.pomodoroTimeFontSize(for: CompactLayout(leading: .artwork, trailing: .pomodoroTime(glyph: true)))
+        expect(besideMusic == 11, "Pomodoro time beside music: \(besideMusic) pt")
+        expect(CompactContent.pomodoroTimeFontSize(for: CompactLayout(leading: .pomodoroBadge, trailing: .pomodoroTime(glyph: false))) == 12.5
+               && CompactContent.pomodoroTimeFontSize(for: CompactLayout(leading: .timerCompact, trailing: .pomodoroTime(glyph: true))) == 12.5,
+               "no music: Pomodoro time keeps 12.5 pt")
+        p.reset(); p.reset(); p.start(); clock.t += 1; p.refresh() // 24:59
+        let running = width(PomodoroCompactTime(pomodoro: p, lang: lang, glyph: true, fontSize: besideMusic))
+        p.toggle()
+        let paused = width(PomodoroCompactTime(pomodoro: p, lang: lang, glyph: true, fontSize: besideMusic))
+        p.reset(); p.reset()
+        let done = width(PomodoroCompactTime(pomodoro: p, lang: lang, glyph: true, fontSize: besideMusic))
+        for (name, w) in [("Pomodoro", running), ("paused Pomodoro", paused), ("Pomodoro done", done),
+                          ("timer", width(Text(CountdownTimer.format(59 * 60 + 59)).font(font).monospacedDigit())),
+                          ("timer done", width(Text(lang.t(.done)).font(font))),
+                          ("stopwatch", width(Text(Stopwatch.format(59 * 60 + 59, fraction: false)).font(font).monospacedDigit()))] {
+            expect(w <= timeRoom, "\(language) \(name) beside music at full size: \(w) ≤ \(timeRoom)")
+        }
+    }
+}
+
+await test("compact 0.1.7 review: shape, content layout and hit target follow music while staying compact") {
+    let d = freshDefaults()
+    let clock = Mono()
+    let (pomodoro, _, sub) = makePomodoro(d, clock: clock)
+    _ = sub
+    let music = MusicController(defaults: d)
+    let notch = NSRect(x: 662, y: 950, width: 185, height: 32)
+    let model = IslandViewModel(geometry: NotchGeometry(screenFrame: NSRect(x: 0, y: 0, width: 1512, height: 982), hasNotch: true, notchRect: notch),
+                                timer: CountdownTimer(defaults: d), music: music, stopwatch: Stopwatch(defaults: d), pomodoro: pomodoro)
+    let window = model.windowSize
+    var layoutChanges = 0
+    let watch = model.$compactLayout.dropFirst().sink { _ in layoutChanges += 1 }
+    _ = watch
+    @MainActor func settle() async throws { for _ in 0..<5 { await Task.yield(); try await Task.sleep(for: .milliseconds(20)) } }
+    @MainActor func wing(_ side: CGFloat, _ label: String) {
+        expect(model.mode == .compact && model.compactWidth == 185 + 2 * side, "\(label): compact width \(model.compactWidth)")
+        expect(model.neckWidth(for: .compact, hovering: false) == model.compactWidth, "\(label): drawn neck matches")
+        let y: CGFloat = 970
+        for (x, inside) in [(notch.minX - side + 3, true), (notch.maxX + side - 3, true),
+                            (notch.minX - side - 4, false), (notch.maxX + side + 4, false)] {
+            let point = NSPoint(x: x, y: y)
+            expect(model.shapeContains(point) == inside && model.activationContains(point) == inside && model.acceptsMouse(at: point) == inside,
+                   "\(label): x \(x) inside \(inside)")
+        }
+        expect(model.windowSize == window, "\(label): window size stays \(window)")
+    }
+    let track = MusicController.Track(title: "Sample Song", artist: "Sample Artist", album: "", duration: 200)
+
+    // Pomodoro alone: v0.1.3 wings.
+    pomodoro.start()
+    try await settle()
+    expect(model.compactLayout == CompactLayout(leading: .pomodoroBadge, trailing: .pomodoroTime(glyph: false)), "Pomodoro alone: \(model.compactLayout)")
+    wing(64, "Pomodoro")
+    // Music starts while compact: artwork + Pomodoro time, 116 pt.
+    music.applyForTesting(.init(source: .system, track: track, isPlaying: true, position: 10, sampledAt: Date()))
+    try await settle()
+    expect(model.compactLayout == CompactLayout(leading: .artwork, trailing: .pomodoroTime(glyph: true)), "music + Pomodoro: \(model.compactLayout)")
+    wing(58, "music + Pomodoro")
+    // Music pauses: back to the Pomodoro's own layout, without leaving compact.
+    music.applyForTesting(.init(source: .system, track: track, isPlaying: false, position: 12, sampledAt: Date()))
+    try await settle()
+    wing(64, "paused music + Pomodoro")
+    // Playing again, then a stale reading (freshness only; isPlaying stays true).
+    music.applyForTesting(.init(source: .system, track: track, isPlaying: true, position: 12, sampledAt: Date()))
+    try await settle()
+    wing(58, "music resumes")
+    music.updatePlaybackFreshness(at: Date().addingTimeInterval(MusicController.playingStaleAfter + 1))
+    try await settle()
+    expect(music.isPlaying && model.compactLayout.leading == .pomodoroBadge, "stale music hands the left back: \(model.compactLayout)")
+    wing(64, "stale music + Pomodoro")
+    music.updatePlaybackFreshness()
+    try await settle()
+    wing(58, "fresh again")
+    // Pomodoro ends: music only, 80 pt.
+    pomodoro.reset(); pomodoro.reset()
+    try await settle()
+    expect(model.compactLayout == CompactLayout(leading: .artwork, trailing: .musicBars), "music only: \(model.compactLayout)")
+    wing(40, "music only")
+    // A toast uses the baseline wings, then music comes back.
+    model.showToast(IslandToast(symbol: "bolt.fill", text: "82%", style: .success), duration: 0.05)
+    expect(model.compactLayout.leading == .toast, "toast layout")
+    wing(64, "toast")
+    try await Task.sleep(for: .milliseconds(120)); try await settle()
+    wing(40, "after toast")
+    // Expanding and collapsing keeps the layout current.
+    model.setExpanded(true)
+    expect(model.neckWidth(for: .expanded, hovering: false) == 185, "expanded covers only the notch")
+    model.setExpanded(false)
+    try await settle()
+    wing(40, "collapsed again")
+    expect(layoutChanges >= 8, "layout published on every change: \(layoutChanges)")
+    music.applyForTesting(nil)
+    try await settle()
+    expect(model.mode == .idle && model.compactWidth == 185 + 128, "idle: baseline value, nothing drawn beside the notch")
+}
+
+await test("layout 0.1.7 review: quick-action widths only grow a label that does not fit") {
+    let equal = QuickActionsRow.widths(ideal: [80, 90, 70, 100], total: 494, spacing: 8)
+    expect(equal == [117.5, 117.5, 117.5, 117.5], "all fit: equal shares \(equal)")
+    let grown = QuickActionsRow.widths(ideal: [92, 96, 76, 131], total: 494, spacing: 8)
+    expect(grown[3] == 131 && grown[0] == grown[1] && grown[1] == grown[2] && abs(grown[0] - 113) < 0.01, "one long label: \(grown)")
+    let tight = QuickActionsRow.widths(ideal: [200, 200, 200, 200], total: 494, spacing: 8)
+    expect(abs(tight.reduce(0, +) - 470) < 0.01 && Set(tight).count == 1, "nothing fits: proportional, never overflows \(tight)")
+    expect(QuickActionsRow.widths(ideal: [], total: 494, spacing: 8).isEmpty, "empty row")
 }
 
 await test("DMG 0.1.1: no dark header or title, icons and arrow kept, README hint, layout constants agree") {

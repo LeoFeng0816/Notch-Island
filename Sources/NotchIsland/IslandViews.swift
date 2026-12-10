@@ -202,15 +202,18 @@ struct CompactContent: View {
 
     var body: some View {
         let notch = model.geometry.notchSize
-        let layout = layout()
+        // Shared with the shape and hit test (see `IslandViewModel.compactLayout`).
+        let layout = model.compactLayout
+        let padding = model.compactMetrics.padding
         HStack(spacing: 0) {
             slot(layout.leading, leading: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.leading, 10)
+                .padding(.leading, padding)
             Color.clear.frame(width: notch.width)
             slot(layout.trailing, leading: false)
                 .frame(maxWidth: .infinity, alignment: .trailing)
-                .padding(.trailing, 10)
+                // The waveform hugs the notch (8 pt); other indicators keep the wing padding.
+                .padding(.trailing, layout.trailing == .musicBars ? IslandViewModel.compactMusicBarsOuterInset : padding)
         }
         .frame(height: notch.height)
         .contentShape(Rectangle())
@@ -219,12 +222,9 @@ struct CompactContent: View {
 
     @EnvironmentObject var stopwatch: Stopwatch
 
-    /// See `CompactLayout`. Without a Pomodoro this is the 0.1.2 layout, unchanged.
-    private func layout() -> CompactLayout {
-        let live = pomodoro.isLive
-        return CompactLayout.resolve(toast: model.toast != nil,
-                                     musicPlaying: live ? music.isFreshPlayback : music.isPlaying,
-                                     timer: timer.phase, stopwatchActive: stopwatch.isActive, pomodoroLive: live)
+    /// Pomodoro time size in the compact island: smaller only next to music.
+    static func pomodoroTimeFontSize(for layout: CompactLayout) -> CGFloat {
+        layout.leading == .artwork ? PomodoroCompactTime.besideMusicFontSize : 12.5
     }
 
     @ViewBuilder private func slot(_ slot: CompactSlot, leading: Bool) -> some View {
@@ -238,7 +238,8 @@ struct CompactContent: View {
         case .artwork:
             ArtworkView(image: music.artwork, size: max(16, model.geometry.notchSize.height - 12), corner: 5)
         case .musicBars:
-            LiveMusicBars(isPlaying: music.isPlaying, palette: music.palette)
+            LiveMusicBars(isPlaying: music.isPlaying, palette: music.palette,
+                          placement: .compact(rowHeight: model.geometry.notchSize.height))
         case .timerIcon:
             Image(systemName: timer.phase == .finished ? "bell.fill" : "timer")
                 .font(.system(size: 13, weight: .semibold))
@@ -294,7 +295,9 @@ struct CompactContent: View {
         case .pomodoroBadge:
             PomodoroCompactBadge(pomodoro: pomodoro, lang: lang)
         case .pomodoroTime(let glyph):
-            PomodoroCompactTime(pomodoro: pomodoro, lang: lang, glyph: glyph)
+            // Beside the artwork (music + time wing) the time is a little smaller.
+            PomodoroCompactTime(pomodoro: pomodoro, lang: lang, glyph: glyph,
+                                fontSize: Self.pomodoroTimeFontSize(for: model.compactLayout))
         }
     }
 }
@@ -334,7 +337,7 @@ struct ExpandedContent: View {
                 }
                 PageSwitcher(model: model, lang: lang)
             }
-            .padding(.horizontal, model.page == .widgets ? 15 : 22)
+            .padding(.horizontal, model.page == .widgets ? 15 : IslandViewModel.activitiesHorizontalPadding + 2)
             .padding(.top, 10)
             .frame(height: 32)
 
@@ -345,7 +348,7 @@ struct ExpandedContent: View {
                     // timer/stopwatch lives in its widget.
                     let tools = IslandViewModel.visibleTools(timerActive: timer.isActive, stopwatchActive: stopwatch.isActive,
                                                              pomodoroActive: pomodoro.isLive)
-                    HStack(alignment: .top, spacing: 16) {
+                    HStack(alignment: .top, spacing: IslandViewModel.activitiesColumnGap) {
                         MusicPanel(music: music, lang: lang)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         if let tool = IslandViewModel.resolvedTool(model.activityTool, in: tools) {
@@ -360,7 +363,9 @@ struct ExpandedContent: View {
                                 case .pomodoro: PomodoroPanel(pomodoro: pomodoro, lang: lang, tool: $model.activityTool, options: tools)
                                 }
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            // Fixed column: the widest panel (English Pomodoro footer) fits at full
+                            // size and the divider stays put when switching tools; media takes the rest.
+                            .frame(width: IslandViewModel.activityToolColumnWidth, alignment: .leading)
                             .transition(.opacity)
                         }
                     }
@@ -391,7 +396,7 @@ struct ExpandedContent: View {
                     .transition(.opacity.combined(with: .offset(x: 12)))
                 }
             }
-            .padding(.horizontal, model.page == .widgets ? IslandViewModel.widgetsHorizontalPadding : 20)
+            .padding(.horizontal, model.page == .widgets ? IslandViewModel.widgetsHorizontalPadding : IslandViewModel.activitiesHorizontalPadding)
             .padding(.top, model.page == .widgets ? 6 : 8)
             .padding(.bottom, model.page == .widgets ? 14 : 16)
             .frame(maxHeight: .infinity, alignment: .top)
@@ -419,7 +424,7 @@ struct MusicPanel: View {
                             .font(.system(size: 9.5, weight: .semibold))
                             .foregroundStyle(.white.opacity(0.45))
                             .textCase(.uppercase)
-                        LiveMusicBars(isPlaying: music.isPlaying, palette: music.palette)
+                        LiveMusicBars(isPlaying: music.isPlaying, palette: music.palette, placement: .expanded)
                     }
                     Text(track.title)
                         .font(.system(size: 13, weight: .semibold))

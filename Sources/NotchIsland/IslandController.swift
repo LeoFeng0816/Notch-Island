@@ -164,6 +164,13 @@ final class IslandController {
                 if mode == .expanded { self?.calendar.reloadAccess() }
             }
             .store(in: &cancellables)
+        // The compact wings narrow/widen with the layout while the mode stays compact.
+        model.$compactLayout
+            .removeDuplicates()
+            .sink { [weak self] _ in
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.handleMouse() } }
+            }
+            .store(in: &cancellables)
     }
 
     var isExpanded: Bool { model.isExpanded }

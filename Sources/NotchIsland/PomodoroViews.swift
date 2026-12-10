@@ -326,6 +326,10 @@ struct PomodoroCompactTime: View {
     @ObservedObject var pomodoro: PomodoroTimer
     @ObservedObject var lang: LanguageSettings
     var glyph: Bool
+    /// 12.5 pt normally; `besideMusicFontSize` next to the artwork, where the
+    /// 58 pt music + time wing leaves 50 pt (glyph + time at 12.5 pt is 53 pt).
+    var fontSize: CGFloat = 12.5
+    static let besideMusicFontSize: CGFloat = 11
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -339,7 +343,7 @@ struct PomodoroCompactTime: View {
                 PomodoroIcon(size: 9.5)
             }
             Text(pomodoro.runState == .ready ? lang.t(.done) : PomodoroTimer.format(pomodoro.remaining))
-                .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                .font(.system(size: fontSize, weight: .semibold, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(PomodoroStyle.tomato)
                 .contentTransition(.numericText(countsDown: true))

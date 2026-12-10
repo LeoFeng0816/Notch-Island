@@ -64,7 +64,7 @@ struct ArtworkPalette: Equatable {
 // MARK: - Levels from real samples (pure DSP)
 
 /// Reusable analyser: the DFT setup, Hann window and work buffers are created
-/// once, so per-frame analysis allocates nothing but the 5-value result.
+/// once, so per-frame analysis allocates nothing but the 6-value result.
 /// Not thread-safe; used from one serial queue.
 final class LevelAnalyzer {
     static let size = 1024
@@ -75,16 +75,30 @@ final class LevelAnalyzer {
     private let imagIn = [Float](repeating: 0, count: LevelAnalyzer.size)
     private var real = [Float](repeating: 0, count: LevelAnalyzer.size)
     private var imag = [Float](repeating: 0, count: LevelAnalyzer.size)
-    private let bins: [(lo: Int, hi: Int)]
+    /// Half-open bin range per band: [ceil(lower cutoff), ceil(upper cutoff)), so
+    /// neighbouring bands never share a bin. Endpoints lie in 1…size/2 (DC and the
+    /// Nyquist bin excluded); a band above Nyquist gets an empty range and reads 0.
+    private let bins: [Range<Int>]
 
     init?(sampleRate: Double) {
-        guard sampleRate > 0, let setup = vDSP_DFT_zop_CreateSetup(nil, vDSP_Length(Self.size), .FORWARD) else { return nil }
+        guard sampleRate.isFinite, sampleRate > 0,
+              let setup = vDSP_DFT_zop_CreateSetup(nil, vDSP_Length(Self.size), .FORWARD) else { return nil }
         self.sampleRate = sampleRate
         self.setup = setup
         vDSP_hann_window(&window, vDSP_Length(Self.size), Int32(vDSP_HANN_NORM))
-        let binHz = sampleRate / Double(Self.size)
-        bins = (0..<AudioLevels.bandCount).map { band in
-            (max(1, Int(AudioLevels.edges[band] / binHz)), min(Self.size / 2 - 1, Int(AudioLevels.edges[band + 1] / binHz)))
+        bins = Self.binRanges(sampleRate: sampleRate)
+    }
+
+    static func binRanges(sampleRate: Double) -> [Range<Int>] {
+        let binHz = sampleRate / Double(size)
+        let nyquist = size / 2
+        func bin(_ hz: Double) -> Int {
+            let k = (hz / binHz).rounded(.up)
+            return k.isFinite ? Int(min(Double(nyquist), max(1, k))) : nyquist
+        }
+        return (0..<AudioLevels.bandCount).map { band in
+            let lo = bin(AudioLevels.edges[band]), hi = bin(AudioLevels.edges[band + 1])
+            return lo..<max(lo, hi)
         }
     }
 
@@ -95,11 +109,11 @@ final class LevelAnalyzer {
         vDSP_vmul(samples, 1, window, 1, &frame, 1, vDSP_Length(Self.size))
         vDSP_DFT_Execute(setup, frame, imagIn, &real, &imag)
         let quarter = Float(Self.size / 4) // a full-scale sine with a Hann window ≈ n/4 in its bin
-        return bins.map { lo, hi in
-            guard hi >= lo else { return 0 }
+        return bins.map { range in
+            guard !range.isEmpty else { return 0 }
             var power: Float = 0
-            for k in lo...hi { power += real[k] * real[k] + imag[k] * imag[k] }
-            let count = Float(hi - lo + 1)
+            for k in range { power += real[k] * real[k] + imag[k] * imag[k] }
+            let count = Float(range.count)
             let amplitude = (power / count).squareRoot() / quarter
             return AudioLevels.level(fromAmplitude: amplitude * count.squareRoot())
         }
@@ -131,9 +145,11 @@ struct SampleRing {
 }
 
 enum AudioLevels {
-    static let bandCount = 5
-    /// Log-spaced band edges in Hz.
-    static let edges: [Double] = [60, 250, 700, 1800, 4500, 12000]
+    /// One band per bar (`MusicBars.barCount`).
+    static let bandCount = 6
+    /// Log-spaced band edges in Hz: bass, upper bass, low mids, mids, presence, air.
+    /// At 44.1/48 kHz (≈ 43–47 Hz per bin) every band spans its own bins.
+    static let edges: [Double] = [60, 160, 400, 1000, 2500, 6000, 14000]
 
     /// Band levels 0…1 from mono samples (dBFS mapped from −60…0). One-off
     /// convenience (tests, diagnostics); live capture uses a cached `LevelAnalyzer`.
@@ -536,36 +552,114 @@ final class AudioLevelMonitor: ObservableObject {
 
 // MARK: - Views
 
-/// The original equalizer bars (4 capsules, 2.5 pt wide, up to 12 pt tall,
-/// |sin| rhythm at 5.2 + 1.3·i rad/s, phase 1.7·i; resting at 25 % when
-/// paused), now filled with a gradient from the album cover's colours.
+/// Six round-ended level lines on a shared centre line (rhythm at
+/// 5.2 + 1.3·i rad/s, phase 1.7·i; low capsules when paused), filled with a
+/// gradient from the album cover's colours.
 ///
 /// The motion is decorative by default and is not described anywhere as the
 /// sound's level. Only when "Show real audio levels" is on *and* real band
-/// data is arriving do the heights follow those bands (same 35–100 % range).
+/// data is arriving do the heights follow those bands (same dot…full range).
 struct MusicBars: View {
+    /// Where the glyph sits; decides how tall it may draw and how much
+    /// space it takes in layout.
+    enum Placement: Equatable {
+        /// Beside the notch, vertically centred in the menu-bar row.
+        case compact(rowHeight: CGFloat)
+        /// Next to the source name in the expanded media panel.
+        case expanded
+    }
+
     var isPlaying: Bool
     var palette: ArtworkPalette? = nil
     /// Real band levels (0…1) from `AudioLevelMonitor`, or nil.
     var realLevels: [Float]? = nil
+    var placement: Placement = .expanded
 
-    static let barCount = 4
+    /// Six bars, one per real band (`AudioLevels.bandCount`); same formula per bar.
+    static let barCount = 6
+    static let barWidth: CGFloat = 2.2
+    static let barGap: CGFloat = 0.56
+    /// 6 × 2.2 + 5 × 0.56 = 16 pt drawn — the same footprint as the original four
+    /// bars (4 × 2.5 + 3 × 2) — in the original 18 pt frame (compact and expanded).
+    static let frameWidth: CGFloat = 18
+    /// Peak line heights in a 32 pt (or taller) menu bar.
+    static let decorativeHeight: CGFloat = 22
+    static let realHeight: CGFloat = 23
+    /// Shortest line: a round dot as tall as the line is wide (2.2 pt).
+    static let minimumHeight: CGFloat = barWidth
+    /// Origin of the level → height ramp (the earlier 2 pt dot), so paused
+    /// (6 pt) and typical heights stay put; only levels under 1 % are raised
+    /// to the 2.2 pt dot instead of drawing a squat oval.
+    static let rampOrigin: CGFloat = 2
+    /// Clear space kept above and below the tallest line in the compact row:
+    /// 32 pt − 2 × 4.5 = 23 pt; a 24 pt menu bar (no notch) gets 15 pt lines.
+    static let compactVerticalMargin: CGFloat = 4.5
+    /// Expanded panel: layout keeps the original 12 pt, so the source row and
+    /// everything under it stay put. Lines may draw up to 18 pt, i.e. 3 pt
+    /// above and below — inside the panel's top padding and the 3 pt row gap
+    /// before the title, without touching the title's glyphs.
+    static let expandedLayoutHeight: CGFloat = 12
+    static let expandedMaxHeight: CGFloat = 18
+    /// Level the lines rest at while paused (6 pt of 22).
+    static let pausedLevel = 0.2
 
-    /// The decorative glyph retains its original dimensions. Give a live
-    /// signal a little more vertical room at both placements.
-    static func height(isPlaying: Bool, realLevels: [Float]?) -> CGFloat {
-        isPlaying && realLevels?.isEmpty == false ? 15 : 12
+    /// Tallest a line may draw at `placement`.
+    static func limit(for placement: Placement) -> CGFloat {
+        switch placement {
+        case .compact(let row): return max(minimumHeight, row - 2 * compactVerticalMargin)
+        case .expanded: return expandedMaxHeight
+        }
     }
 
-    /// Height fraction of bar `index` (pure, for tests).
-    static func level(index: Int, time: TimeInterval, isPlaying: Bool, realLevels: [Float]?) -> Double {
-        guard isPlaying else { return 0.25 }
-        if let realLevels, !realLevels.isEmpty {
-            let value = Double(realLevels[min(index, realLevels.count - 1)])
-            return 0.35 + 0.65 * min(1, max(0, value))
+    /// Peak line height for the current mode, within the placement's limit.
+    static func height(isPlaying: Bool, realLevels: [Float]?, placement: Placement = .compact(rowHeight: 32)) -> CGFloat {
+        let nominal = isPlaying && realLevels?.isEmpty == false ? realHeight : decorativeHeight
+        return min(nominal, limit(for: placement))
+    }
+
+    /// Bounds of the drawing view: fixed per placement (the tallest mode), so
+    /// nothing is clipped and the view never resizes when real levels start.
+    static func viewportHeight(for placement: Placement) -> CGFloat {
+        min(realHeight, limit(for: placement))
+    }
+
+    /// Height the glyph occupies in layout. Compact: its full viewport (the
+    /// row is taller and centres it). Expanded: the original 12 pt; the
+    /// viewport extends evenly beyond it without moving neighbours.
+    static func layoutHeight(for placement: Placement) -> CGFloat {
+        switch placement {
+        case .compact: return viewportHeight(for: placement)
+        case .expanded: return expandedLayoutHeight
         }
+    }
+
+    /// Drawn line height for a 0…1 level: a round 2.2 pt dot at 0, `maxHeight` at 1.
+    static func barHeight(level: Double, maxHeight: CGFloat) -> CGFloat {
+        let top = max(minimumHeight, maxHeight)
+        let ramp = rampOrigin + (top - rampOrigin) * CGFloat(min(1, max(0, level)))
+        return min(top, max(minimumHeight, ramp))
+    }
+
+    /// Display curve for one real band (applied per band; bands stay
+    /// independent). Piecewise linear through (0, 0), (0.5, 0.3), (1, 1):
+    /// monotone, keeps silence at the dot and full scale at full height, and
+    /// is 1.4× steeper over the upper half where loud music sits, so bands at
+    /// 0.7 / 0.8 / 0.9 read as clearly different lengths (0.58 / 0.72 / 0.86).
+    static func displayLevel(_ value: Float) -> Double {
+        let v = Double(min(1, max(0, value)))
+        return v <= 0.5 ? v * 0.6 : 1 - (1 - v) * 1.4
+    }
+
+    /// Level 0…1 of bar `index` (pure, for tests): 0 draws a dot, 1 full height.
+    static func level(index: Int, time: TimeInterval, isPlaying: Bool, realLevels: [Float]?) -> Double {
+        guard isPlaying else { return pausedLevel }
+        if let realLevels, !realLevels.isEmpty {
+            return displayLevel(realLevels[min(index, realLevels.count - 1)])
+        }
+        // Original tempo; |sin|^0.8 eases a little toward the peaks so long
+        // lines read as long, while each line still dips to a dot every cycle.
         let phase = time * (5.2 + Double(index) * 1.3) + Double(index) * 1.7
-        return 0.35 + 0.65 * abs(sin(phase))
+        return pow(abs(sin(phase)), 0.8)
     }
 
     /// Top → bottom fill: cover colours when known, else the original green.
@@ -575,9 +669,12 @@ struct MusicBars: View {
     }
 
     var body: some View {
-        let height = Self.height(isPlaying: isPlaying, realLevels: realLevels)
+        let height = Self.height(isPlaying: isPlaying, realLevels: realLevels, placement: placement)
+        // The NSView gets a fixed viewport tall enough for the tallest line;
+        // the outer frame is the space reserved in layout (centred on it).
         MusicBarsDrawing(isPlaying: isPlaying, palette: palette, levels: realLevels, height: height)
-            .frame(width: 18, height: height)
+            .frame(width: Self.frameWidth, height: Self.viewportHeight(for: placement))
+            .frame(width: Self.frameWidth, height: Self.layoutHeight(for: placement))
             .accessibilityHidden(true)
     }
 }
@@ -586,9 +683,10 @@ struct LiveMusicBars: View {
     @EnvironmentObject private var audioMonitor: AudioLevelMonitor
     let isPlaying: Bool
     let palette: ArtworkPalette?
+    var placement: MusicBars.Placement = .expanded
 
     var body: some View {
-        MusicBars(isPlaying: isPlaying, palette: palette, realLevels: audioMonitor.levels)
+        MusicBars(isPlaying: isPlaying, palette: palette, realLevels: audioMonitor.levels, placement: placement)
     }
 }
 
@@ -652,13 +750,14 @@ private struct MusicBarsDrawing: NSViewRepresentable {
         override func draw(_ dirtyRect: NSRect) {
             super.draw(dirtyRect)
             guard let style, let gradient else { return }
-            let width: CGFloat = 2.5
-            let stride: CGFloat = width + 2
+            let width = MusicBars.barWidth
+            let stride = width + MusicBars.barGap
             let totalWidth = stride * CGFloat(MusicBars.barCount - 1) + width
             let time = Date().timeIntervalSinceReferenceDate
             for index in 0..<MusicBars.barCount {
-                let fraction = MusicBars.level(index: index, time: time, isPlaying: style.isPlaying, realLevels: style.levels)
-                let height = style.height * fraction
+                let level = MusicBars.level(index: index, time: time, isPlaying: style.isPlaying, realLevels: style.levels)
+                // Never taller than the view's own bounds, so nothing is clipped.
+                let height = MusicBars.barHeight(level: level, maxHeight: min(style.height, bounds.height))
                 let x = bounds.midX - totalWidth / 2 + stride * CGFloat(index)
                 let rect = NSRect(x: x, y: bounds.midY - height / 2, width: width, height: height)
                 gradient.draw(in: NSBezierPath(roundedRect: rect, xRadius: width / 2, yRadius: width / 2), angle: -90)
